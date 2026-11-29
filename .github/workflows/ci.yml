@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         # 3.8 已从 GitHub 托管 runner 下架；3.9 在 ubuntu-24.04 上没有预编译包，
-        # 所以老版本固定在 ubuntu-22.04 上跑，代码本身仍兼容 3.8+
+        # 所以老版本固定在 ubuntu-22.04 上跑，代码本身仍兼容 3.9+
         include:
           - os: ubuntu-22.04
             python-version: "3.9"
@@ -29,14 +29,14 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: 校验三平台模板可渲染
+      - name: 四平台模板渲染
         run: python build.py --check
 
       - name: 回归测试
         run: python -m unittest discover -s skills/schematic-reviewer/tests -v
 
   build:
-    name: 构建三平台产物
+    name: 构建四平台产物并校验安装包
     runs-on: ubuntu-latest
     needs: validate
     steps:
@@ -46,55 +46,13 @@ jobs:
         with:
           python-version: "3.11"
 
-      - run: python build.py
+      # 构建到 dist/，再和仓库里已提交的 packages/*.zip 对比。
+      # 改了 skills/ 却忘了 --pack，这一步会直接失败，避免下载到旧版。
+      - name: 构建
+        run: python build.py
 
-      - name: 产物检查（正文行数 ≤ 500、无残留标记）
-        run: |
-          python - <<'PY'
-          from pathlib import Path
-          import sys
-          bad = []
-          for p in sorted(Path("dist").glob("*/schematic-reviewer/SKILL.md")):
-              text = p.read_text(encoding="utf-8")
-              lines = len(text.splitlines())
-              if lines > 500:
-                  bad.append(f"{p}: {lines} 行超过 500")
-              if "<!-- @" in text or "{{" in text:
-                  bad.append(f"{p}: 残留模板标记或占位符")
-              print(f"{p}: {lines} 行")
-          sys.exit(1 if bad else 0)
-          PY
-
-      - name: 校验安装包与构建产物一致
-        run: |
-          python - <<'PY'
-          import hashlib, sys, zipfile
-          from pathlib import Path
-
-          problems = []
-          for z in sorted(Path("packages").glob("*.zip")):
-              platform = z.stem.rsplit("-", 1)[-1]
-              src = Path("dist") / platform
-              if not src.is_dir():
-                  problems.append(f"{z}: 缺少 dist/{platform}")
-                  continue
-              with zipfile.ZipFile(z) as zf:
-                  names = set(zf.namelist())
-                  expect = {
-                      p.relative_to(src).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
-                      for p in src.rglob("*")
-                      if p.is_file() and not (p.parent == src and p.name == "BUILD.json")
-                  }
-                  if names != set(expect):
-                      problems.append(f"{z}: 文件清单不一致 {names ^ set(expect)}")
-                  for name, digest in expect.items():
-                      if name in names and hashlib.sha256(zf.read(name)).hexdigest() != digest:
-                          problems.append(f"{z}: {name} 内容与源码不一致")
-          if problems:
-              print(*problems, sep=chr(10))
-              sys.exit(1)
-          print("安装包与构建产物一致")
-          PY
+      - name: 产物与安装包校验
+        run: python verify_release.py
 
       - uses: actions/upload-artifact@v4
         with:

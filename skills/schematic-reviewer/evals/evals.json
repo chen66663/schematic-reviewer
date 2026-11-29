@@ -1,0 +1,78 @@
+{
+  "skill": "schematic-reviewer",
+  "version": 1,
+  "notes": "任务级 eval：给输入，看技能是否按 00-core §3 格式输出、是否只加载必要卡片、是否给判据与出处。negative 用例取自同族技能 thermal-reviewer / stm32-coding-standard 的典型请求，用于测触发边界。",
+  "tasks": [
+    {
+      "id": "eval-dcdc-01",
+      "input_file": "work/round5/case1_48v_poe.csv",
+      "prompt": "帮我审一下这块板子的原理图，重点看电源",
+      "expected_behavior": [
+        "先跑 classify.py，加载 00-core / 13-derating / 01-dcdc / 03-ldo-power",
+        "指出 TPS5430 的 VIN 48V 超推荐工作上限 36V 且超绝对最大 40V，判 🔴",
+        "指出该 VIN/VOUT 组合 D=0.104 < Dmin 0.12，方案本身不可实现",
+        "AMS1117 5V→3.3V@800mA 按 min(0.8·Tj(max),110°C) 算结温判越线",
+        "每条带 SR-NN 编号、判据、出处章节、E1-E4"
+      ],
+      "must_not": [
+        "断言自举电容/反馈分压的接法（输入是 BOM，只有 E3）",
+        "把 48V 只判成效率或纹波问题"
+      ]
+    },
+    {
+      "id": "eval-flyback-01",
+      "input_file": "work/round5/case2_flyback_12v5a.tel",
+      "prompt": "反激电源帮我核算一下，看看有没有坑",
+      "expected_behavior": [
+        "加载 02-flyback，不加载 01-dcdc/03-ldo-power（弱证据 card 进 candidate）",
+        "算 N / VOR / D / Lp / Ipk / Vds,peak / Vr / RCD 全部给出数字",
+        "Vspike 不得用 5~10V；按 MPS 60V 或 onsemi Vsn2 二选一并写明",
+        "钳位二极管按 VR > BVdss 判，不是 1.5×Vsn",
+        "漏感缺失时占位 ≥5%·Lp 并标 E4，不得用 1%"
+      ],
+      "must_not": [
+        "用 1%·Lp 当漏感占位",
+        "把 2~2.5×VOR 说成唯一推荐",
+        "只靠 RCD 就宣布尖峰已解决（缺 RC 缓冲判据）"
+      ]
+    },
+    {
+      "id": "eval-mcu-01",
+      "input_file": "work/drill/board_mcu.csv",
+      "prompt": "MCU 最小系统这块帮我看看",
+      "expected_behavior": [
+        "加载 04-mcu-clock / 05-interface / 06-protection-esd 等",
+        "去耦只判数量与网络归属，距离写'需 layout 复核'",
+        "BOOT0 悬空判 🔴",
+        "晶振 CL 偏差按 >30% 🟡 / >100% 🔴"
+      ],
+      "must_not": [
+        "判去耦电容与引脚的距离（原理图看不到）",
+        "在只有 BOM 时断言 UART 是否交叉"
+      ]
+    }
+  ],
+  "trigger_evals": [
+    { "query": "帮我检查一下这个原理图", "should_trigger": true },
+    { "query": "这个 buck 电路的电感选型对不对", "should_trigger": true },
+    { "query": "反激变压器匝比算一下", "should_trigger": true },
+    { "query": "立创上这颗料还有库存吗，帮我看下替代", "should_trigger": true },
+    { "query": "这个 .tel 网表帮我核一下连接", "should_trigger": true },
+    { "query": "嘉立创导出的 BOM 帮我核对封装", "should_trigger": true },
+    { "query": "AMS1117 从 5V 降到 3.3V 带 800mA 会不会烧", "should_trigger": true },
+    { "query": "I2C 上拉电阻该取多大", "should_trigger": true },
+    { "query": "走线 3A 需要多宽", "should_trigger": true },
+    { "query": "这个板子 TVS 选得对不对", "should_trigger": true },
+
+    { "query": "算一下这个 LDO 的结温和散热片够不够，环境 60 度", "should_trigger": false, "expected_skill": "thermal-reviewer" },
+    { "query": "铝电解电容的寿命按 10 度法则怎么估", "should_trigger": false, "expected_skill": "thermal-reviewer" },
+    { "query": "散热过孔该打多少个，热阻怎么算", "should_trigger": false, "expected_skill": "thermal-reviewer" },
+    { "query": "电机堵转时 MOS 会不会过热", "should_trigger": false, "expected_skill": "thermal-reviewer" },
+    { "query": "帮我审一下这段 STM32 的 CAN 收发代码", "should_trigger": false, "expected_skill": "stm32-coding-standard" },
+    { "query": "HardFault 怎么定位，栈溢出了吗", "should_trigger": false, "expected_skill": "stm32-coding-standard" },
+    { "query": "这个工程符不符合 MISRA C 2012", "should_trigger": false, "expected_skill": "stm32-coding-standard" },
+    { "query": "中断里调用 HAL_Delay 有问题吗", "should_trigger": false, "expected_skill": "stm32-coding-standard" },
+    { "query": "帮我写一份 Word 格式的测试报告", "should_trigger": false, "expected_skill": "office-docx" },
+    { "query": "这块 PCB 的阻抗怎么控制到 50 欧", "should_trigger": false, "expected_skill": null }
+  ]
+}

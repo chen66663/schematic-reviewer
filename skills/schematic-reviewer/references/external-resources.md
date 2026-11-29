@@ -1,101 +1,118 @@
 # 外部权威资源索引
 
-<!-- @if workbuddy -->
-> 执行检查时按需抓取，不要凭记忆执行检查。WorkBuddy 里首选 WebFetch 工具（自动转 markdown），
-> 下载 PDF 用 Bash `curl -L -o <file> "<URL>"`；只有在页面必须交互渲染时才考虑 `agent-browser` 技能。
-> 这些 checklist 页多为静态 HTML，抓取即可。
-<!-- @else -->
-<!-- @if claude -->
-> 执行检查时按需抓取，不要凭记忆执行检查。Claude Code 里首选 WebFetch 工具（自动转 markdown），
-> 下载 PDF 用 Bash `curl -L -o <file> "<URL>"`；只有在页面必须交互渲染时才用 `web-access` 技能。
-> 这些 checklist 页多为静态 HTML，抓取即可。
-<!-- @else -->
-> 执行检查时按需抓取，不要凭记忆执行检查。本环境没有浏览器自动化工具，
-> 用 shell 抓取即可（`Invoke-WebRequest` / `curl`），checklist 页多为静态 HTML。
-<!-- @endif -->
-<!-- @endif -->
+## Contents
 
-## 一、原理图检查 Checklist
+- [一、原理图检查-Checklist（抓来当检查骨架）](#一、原理图检查-Checklist（抓来当检查骨架）)
+- [二、DCDC-电源设计一手资料（计算依据）](#二、DCDC-电源设计一手资料（计算依据）)
+- [三、数据手册获取](#三、数据手册获取)
+- [四、反激（Flyback）一手资料](#四、反激（Flyback）一手资料)
+- [五、接口-/-时钟-/-安规一手资料](#五、接口-/-时钟-/-安规一手资料)
+- [六、PCB-设计标准](#六、PCB-设计标准)
+- [七、元器件供应链](#七、元器件供应链)
+- [八、使用方式](#八、使用方式)
 
-### 1.1 Schemalyzer 100+ 项原理图审查清单（中文，最全面）
 
-- URL: `https://www.schemalyzer.com/zh/blog/schematic-review/checklists/schematic-review-checklist`
-- 覆盖 10 大类：原理图设置与文档、电源设计（输入保护/稳压器/去耦滤波/电源分配/时序）、
-  信号完整性（数字/模拟/时钟/高速）、元件验证、微控制器与 FPGA、保护与安全（ESD/过压/过流/热）、
-  可测试性与调试、制造与 BOM、EMC 与合规、最终验证
-- 抓取关键词：去耦、ESD、I2C、晶振、电源时序、电平转换
+> 执行检查时按需抓取，**不要凭记忆执行检查**。取网页用平台的抓取工具，检索用平台的搜索工具，
+> 下载 PDF 用 `curl -L -o <file> "<URL>"`（Windows 也可用 `Invoke-WebRequest`）。
+> 抓取失败时的兜底：`curl -sL "https://r.jina.ai/<原始 URL 去掉 https://>"`（限 20 RPM）。
+> 拿不到就如实写"该来源被拦截，此项待确认"，**不要用记忆补参数**。
 
-### 1.2 embd.cc Agentic 原理图与 PCB 审查清单（AI 友好）
+## 一、原理图检查 Checklist（抓来当检查骨架）
 
-- URL: `http://embd.cc/agentic-schematics-and-pcb-review-checklist`
-- 特点：条目化，专为自动化审查设计，可逐条核对
-- 覆盖：连通性与正确性、电源与供电、引脚与上下拉、稳压器/时钟/域接口、元件额定值与封装、
-  网络与阻抗、PCB 信号完整性、PCB 电源/热/铜皮、验证与文档、可制造性
-- 抓取关键词：decoupling、level shift、footprint、impedance、thermal via
+| 编号 | 名称 | 用法 | 状态 |
+|---|---|---|---|
+| 1.1 | **embd.cc Agentic Schematics and PCB Review Checklist**<br>`http://embd.cc/agentic-schematics-and-pcb-review-checklist` | 10 章、约 70 条，条目化，最适合逐条核对。含"从 MPN 读耐压而不是 BOM 的 Voltage 字段""高容值引脚不能假设 0.1µF 通用""DDR ZQ 必须是 1%""HS 线上不许随便串阻"等实战条目 | 2026-11 实测可抓（HTTP 200） |
+| 1.2 | Schemalyzer 100+ 项清单（中文）<br>`https://www.schemalyzer.com/zh/blog/schematic-review/checklists/schematic-review-checklist` | 覆盖原理图设置/电源/信号完整性/元件验证/保护/可测试性/EMC | 2026-11 实测 `fetch failed`，改用 Jina 或跳过 |
+| 1.3 | GitHub argenox/hardware-design-checklist | ESD、无源降额、BOM 可用性 | 静态页，可抓 |
+| 1.4 | GitHub azonenberg/pcb-checklist | ERC 清洁、引脚编号、封装匹配、散热焊盘 | 静态页，可抓 |
 
-### 1.3 GitHub hardware-design-checklist
+**时间紧迫时的十项底线**（1.1 与 1.2 的共同交集）：
 
-- URL: `https://github.com/argenox/hardware-design-checklist/blob/master/schematic-design-checklist.md`
-- 覆盖：ESD 保护、无源元件降额、BOM 可用性
-- 核心规则：电容耐压降额 ≥50% 裕量、电源电容纹波电流额定值、所有 IO 端口 ESD 保护
+1. 每个 IC 电源引脚按手册要求去耦（不是一律 0.1µF）
+2. 符号引脚编号与数据手册逐一核对（含 NC 脚）
+3. 开漏/开集输出有上拉，未用输入接定值
+4. 稳压器反馈网络与稳定性（L×C 稳定域 / ESR 窗口）已核
+5. 复位脚有上拉与 RC，复位阈值与下游器件匹配
+6. BOOT/strapping 引脚上电电平正确
+7. 所有对外接口有 ESD 保护
+8. 极性元件方向正确（电容、二极管、TVS）
+9. UART TX/RX、SPI MOSI/MISO 正确交叉，连接器两端序一致
+10. 电感、磁珠按直流电流与饱和电流选型
 
-### 1.4 GitHub pcb-checklist (azonenberg)
+## 二、DCDC 电源设计一手资料（计算依据）
 
-- URL: `https://github.com/azonenberg/pcb-checklist/blob/master/schematic-checklist.md`
-- 覆盖：ERC 清洁、引脚编号核对、封装匹配、散热焊盘连接、调试接口电源
+> 这四份是 DCDC 电感/电容计算的权威出处，审查时按需抓原文核对公式。
+> PDF 下载后先用 `head -c 5` 或 Python 校验文件头为 `%PDF-`，再用 `pymupdf` 提文字。
 
-### 1.5 十大关键检查项（时间紧迫时至少完成这些）
+| 文档 | 覆盖内容 | URL |
+|---|---|---|
+| TI SLVA477（Buck 功率级基础计算，注意版本 b/c 页码不同，引用写章节不写页码） | 占空比、纹波电流、电感选择、反馈分压、输入/输出电容 | `https://www.ti.com/lit/an/slva477b/slva477b.pdf` |
+| TI SLVA372（Boost 功率级基础计算） | D 用 VIN(min)、ISW(max)=IOUT/(1−D)+ΔIL/2、RHPZ | `https://www.ti.com/lit/an/slva372c/slva372c.pdf` |
+| TI SLTA055《Input and Output Capacitor Selection》 | 输入陶瓷容值 Eq(1)（**系数 1000 + fSW[kHz] + VPmax[V]**；等价 1e6 + VPmax[mV]）、Vpp→Vrms 换算、bulk 电容、输出电容阻抗上限 | `https://www.ti.com/lit/an/slta055/slta055.pdf` |
+| TI SLVA057《Understanding Buck Power Stages》 | 拓扑原理与损耗分解 | `https://www.ti.com/lit/an/slva057/slva057.pdf` |
 
-1. 每个 IC 电源引脚都有去耦电容
-2. 所有符号引脚编号与数据手册核对过
-3. 所有开漏/开集输出都有上拉或下拉
-4. 稳压器稳定性已验证（负载电容、ESR）
-5. 复位引脚有外部上拉和 RC 滤波
-6. 启动/配置（strapping）引脚配置正确
-7. 所有外部接口有 ESD 保护
-8. 极性元件（电容、二极管）极性正确
-9. UART TX/RX、SPI MOSI/MISO 正确交叉
-10. ERC/DRC 无未解决错误
+> 中文二手文章（CSDN 等）只用于印证工程取值，**公式一律以 TI 应用笔记为准**，不得作为唯一依据。
 
-## 二、数据手册获取
+## 三、数据手册获取
 
-### 2.1 获取顺序
+1. **厂商官网 PDF**（优先）：ST `https://www.st.com/resource/en/datasheet/<型号>.pdf`，TI `https://www.ti.com/lit/ds/symlink/<型号>.pdf`，onsemi `https://www.onsemi.com/pub/Collateral/<文档号>.pdf`。
+2. **LCSC 手册链接**：`lcsc_lookup.py` 返回的 `dataManualUrl` 是 LCSC 在线阅读页，不是 PDF 直链，抓下来通常是 HTML。
+3. **分销商站点**：Digi-Key、Mouser、Octopart 作为兜底。
 
-1. **厂商官网 PDF**（优先，通常可直接下载）：STM32 等取 `https://www.st.com/resource/en/datasheet/<型号>.pdf`，TI 取 `https://www.ti.com/lit/ds/<...>.pdf`。
-2. **接口返回的 `dataManualUrl`**：`{{script:lcsc_lookup.py}}` 会打印，但它是 LCSC 的在线阅读页，不是 PDF 直链，抓下来通常是 HTML。
-3. 分销商站点：Digi-Key、Mouser、Octopart。
+校验与读取：
 
-### 2.2 校验下载结果
+- 文件头为 `%PDF-` 才是真 PDF；`<!doctype html>` 说明被反爬或链接失效。
+- 读 PDF 优先用 `pymupdf` 提文字，再按需看图；直接读 PDF 在有原生支持时也可行。
+- **必须读到**：Pin Configuration、Recommended Operating Conditions、Electrical Characteristics、
+  Absolute Maximum Ratings、Application Information/Typical Application、Layout Guidelines、Errata（有则必读）。
+- 手册长时按关键词定位（"pin description"、"decoupling"、"layout"、"application circuit"），不要逐页通读。
 
-- 真正的 PDF 文件头是 `%PDF-`。
-- 文件头若是 `<!doctype html>`，说明拿到的是网页（被反爬或链接失效），换来源重取。
+## 四、反激（Flyback）一手资料
 
-### 2.3 必须读到的章节
+| 文档 | 覆盖内容 |
+|---|---|
+| onsemi/Fairchild **AN-4150** `https://www.onsemi.com/pub/Collateral/AN-4150.pdf` | 反激功率级全流程：匝比、Lp、KRF、RCD、器件应力（EQ21/23/24/30/31）、Step-6 的 `Np,min = Lm·Ilim/(Bsat·Ae)` |
+| Fairchild **AN-4147** `https://www.onsemi.com/pub/Collateral/AN-4147.pdf` | 钳位电路与 Vds 应力口径（稳态 ≤80%、瞬态 ≤90% BVdss） |
+| Fairchild **AN-4141** `https://www.onsemi.com/pub/Collateral/an-4141.pdf` | 通用输入 650 V 设计经验、Y 电容接法 |
+| Fairchild **AN-4140** | KRF 取值（通用 0.3~0.5） |
+| onsemi **AN-9750**（钳位损耗 EQ22） | RCD 损耗核算的交叉校验 |
+| TI **SLVA559** `https://www.ti.com/lit/an/slva559/slva559.pdf` | 反激功率级；RIP% 口径（60~90%）与 KRF 的换算（KRF=RIP%/2） |
+| Power Integrations **AN-82 / DG-101** | 小功率反激完整设计流程；钳位二极管用慢管的另一派观点（与 AN-4150 相反，报告里要注明） |
+| **TL431** TI SLVS543 / onsemi | 阴极电流下限（onsemi 1mA max、TI 0.4~0.7mA），按 1mA 设计留裕 |
+| **PC817 / EL357** datasheet | CTR 分档（A 80~160%、B 130~260%、C 200~400%、D 300~600%）与老化 |
+| onsemi **TND352** / Würth **ANO006** | 光耦偏置与 CTR 老化（Arrhenius，Ea≈0.7eV） |
 
-- Pin Configuration / Pinout — 引脚名称与功能
-- Recommended Operating Conditions — 推荐工作条件
-- Electrical Characteristics — 电气特性（输入阈值、驱动电流）
-- Absolute Maximum Ratings — 绝对最大额定值（耐压核对依据）
-- Application Information / Typical Application — 典型应用电路
-- Layout Guidelines — 布局布线建议（如有）
+## 五、接口 / 时钟 / 安规一手资料
 
-## 三、PCB 设计标准
+| 主题 | 文档 |
+|---|---|
+| I2C 时序与上拉 | NXP **UM10204** `https://www.nxp.com/docs/en/user-guide/UM10204.pdf`（§7.1、表 5）；TI SLVA689 |
+| I2C 电平转换 | NXP **AN97055**、**AN10441** |
+| CAN 终端 | ISO 11898-2；TI SN65HVD251 / TCAN4550-Q1 datasheet 的 termination 说明 |
+| RS-485 偏置 | TI **SLLA112**、SLLA070 |
+| USB 2.0 | USB 2.0 规范 §7（驱动阻抗、VBUS droop、hub 下游端口电容） |
+| ESD 等级 | IEC 61000-4-2（接触 2/4/6/8 kV ↔ 空气 2/4/8/15 kV） |
+| TVS 选型 | TI SSZT891；AVX TransGuard 应用笔记 |
+| 晶振 | ST **AN2867**（CL/Cs、gmcrit、驱动电平） |
+| 安规间距 | IEC 62368-1 表 18（间隙）/ 表 20（爬电，PD2、材料组 IIIa：250 V 基本 2.5 mm、加强 5.0 mm）；旧标准 60950-1 表 2L |
+| 漏电流 | IEC 62368-1 ES1 可触及件 ≤0.5 mA rms；Class II 0.25 mA、手持 Class I 0.75 mA、其他 Class I 3.5 mA |
+| X 电容放电 | 60950-1 §2.1.1.7（时间常数 ≤1 s / 10 s）；62368-1 §5.5.2.2（拔电 2 s 后 ≤ES1） |
+| 保险丝 I²t | Littelfuse Fuseology |
 
-- IPC-2221：印制板设计通用标准（载流计算依据）
-- IPC-2612：原理图文档要求
-- IEEE 315：图形符号标准
+## 六、PCB 设计标准
 
-载流公式：I = k × ΔT^0.44 × A^0.725，k = 0.048（外层）/ 0.024（内层）。
-速查表见 `trace-current-table.md`；计算用 `{{script:trace_width.py}}`。
+- IPC-2221：印制板设计通用标准（载流计算依据：`I = k·ΔT^0.44·A^0.725`，k=0.048 外层 / 0.024 内层）
+- IPC-2612：原理图文档要求；IEEE 315：图形符号标准
+- 载流数据表见 [trace-current-table.md](trace-current-table.md)，计算用 `scripts/trace_width.py`（含过孔子命令）
 
-## 四、元器件供应链
+## 七、元器件供应链
 
-- 立创商城（国内）：`https://www.szlcsc.com/`
-- LCSC（国际）：`https://www.lcsc.com/`
-- 查询方式、可用接口与字段说明见 `lcsc-guide.md`
+- 立创商城（国内）：`https://www.szlcsc.com/`；LCSC（国际）：`https://www.lcsc.com/`
+- 查询方式、接口字段与坑见 [lcsc-guide.md](lcsc-guide.md)
 
-## 五、使用方式
+## 八、使用方式
 
-1. 根据电路类型选 1~2 个 checklist，抓取相关章节。
-2. 把 checklist 条目当作检查骨架，结合数据手册逐项核对。
-3. 结论标注依据来源（如 "Schemalyzer checklist §2.3"、"embd.cc §4.8"）。
+1. 按电路类型选 1~2 个 checklist 抓取相关章节，把它当**检查骨架**。
+2. 结合数据手册逐项核对，结论标注到条目（如 "embd.cc §2.2"、"UM10204 §7.1"）。
+3. 涉及 DCDC / 反激计算时，依据写"文档编号 + 章节/公式号"，不写页码（不同版本页码不一致）。
+4. 抓不到的来源必须显式写"未获取，此项待确认"，**不得凭记忆补参数**。

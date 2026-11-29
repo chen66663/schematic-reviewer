@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """schematic-reviewer 多平台构建器。
 
-把 `skills/` 下的单一源渲染成 WorkBuddy / Codex / Claude Code 三套可直接安装的 skill。
+把 `skills/` 下的单一源渲染成 WorkBuddy / Codex / Claude Code / DeepSeek Harness
+四套可直接安装的 skill。
 
 用法：
     python build.py                     # 构建全部平台到 dist/
@@ -16,6 +17,7 @@
     <!-- @if workbuddy --> ... <!-- @endif -->     仅 workbuddy 保留
     <!-- @if codex -->    ... <!-- @endif -->     仅 codex 保留
     <!-- @if claude -->   ... <!-- @endif -->     仅 Claude Code 保留
+    <!-- @if dsh -->      ... <!-- @endif -->     仅 DeepSeek Harness 保留
     <!-- @if workbuddy,claude --> ... <!-- @endif -->  任一命中即保留
     <!-- @else -->                                 分支
     {{PY}}                                         平台变量，取值见 platforms/*.json 的 vars
@@ -346,7 +348,7 @@ def main(argv: list[str] | None = None) -> int:
     except (AttributeError, ValueError):
         pass
     parser = argparse.ArgumentParser(
-        description="渲染 schematic-reviewer 的 WorkBuddy / Codex / Claude Code 三套 skill",
+        description="渲染 schematic-reviewer 的 WorkBuddy / Codex / Claude Code / DeepSeek Harness 四套 skill",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--platform", action="append", metavar="NAME",
