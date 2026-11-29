@@ -55,7 +55,9 @@ Get-FileHash .\schematic-reviewer-dsh.zip -Algorithm SHA256         # PowerShell
 ```
 .
 |-- README.md                      本文件：总览、下载、结构
+|-- LICENSE                        MIT
 |-- build.py                       构建器：单一源 -> dist/<平台>/（--check/--pack/--install）
+|-- verify_release.py              发布前校验：产物、安装包、校验和、测试
 |-- packages/                      四平台 zip 安装包 + SHA256SUMS（由 --pack 生成，入库）
 |-- platforms/                     平台适配定义
 |   |-- README.md                  模板语法、占位符、条件段落
@@ -136,3 +138,11 @@ python -m unittest discover -s skills/schematic-reviewer/tests     # 194 项，�
 - 立创手册链接是在线阅读页而非 PDF 直链，数据手册优先从厂商官网取。
 - 环路相位裕度、开关尖峰、交叉调整率必须实测，skill 只给判据与风险。
 - 结温只做粗判，铜箔与环境终裁要配合 thermal-reviewer 一类的专项技能。
+
+## 许可
+
+本仓库的代码与文档以 [MIT](LICENSE) 发布，可自由使用、修改、再分发，保留版权声明即可。
+
+技能里的判据来自厂商公开应用笔记与标准（TI / onsemi / MPS / Ridley / ST / NXP / NASA / ECSS / IPC 等），
+只引用文档号、章节号与数值结论用于工程判断；这些文档本身的著作权归各自权利人所有。
+按本 skill 做设计决策前，请以对应器件与你所用版本的手册原文为准。
