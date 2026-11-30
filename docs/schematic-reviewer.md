@@ -3,10 +3,11 @@
 原理图审查 skill。**先识别电路类型，再只加载对应判据卡**，逐条给出「问题 → 改法 → 判据 → 出处 → 证据等级」，
 开关电源做实测级算术，立创核实参数与库存。
 
-本仓库只维护一份源（`skills/schematic-reviewer/`），由 `build.py` 渲染出 DSH / Claude Code / Codex /
-WorkBuddy 四套产物，差异见 [build-and-install.md](build-and-install.md)。
+本仓库只维护一份源（`skills/schematic-reviewer/`），打成一份安装包（`packages/schematic-reviewer.zip`）。
+DSH / Claude Code / Codex / WorkBuddy 只是装在不同目录，脚本写法按 `SKILL.md` §0 的平台表取一行，
+差异见 [build-and-install.md](build-and-install.md)。
 
-> 这份文档是给人看的，不随 skill 安装。skill 目录里只有 `SKILL.md`、`scripts/`、`references/`、
+> 这份文档是给人看的，不随 skill 安装。skill 目录里只有 `SKILL.md`、`agents/`、`scripts/`、`references/`、
 > `tests/`、`evals/` —— 按 Agent Skills 官方约定，skill 包里不放 README 之类的附属文档。
 
 ## 为什么这样组织
@@ -14,7 +15,7 @@ WorkBuddy 四套产物，差异见 [build-and-install.md](build-and-install.md)�
 老做法是把一整套判据塞进 `SKILL.md`，每次审查都全量加载 30k~57k token，其中大半与这次审查无关。
 现在的做法是两层：
 
-1. `SKILL.md`（131 行 / 约 2.7k token）只写：边界、17 条硬约束、类型识别与路由、脚本清单、流程、并行模板。
+1. `SKILL.md`（161 行 / 约 2.9k token）只写：边界、17 条硬约束、类型识别与路由、脚本清单、流程、并行模板。
 2. 判据下沉到 `references/cards/` 的 14 张卡，按 `classify.py` 的判定结果加载。
 
 实测每块板的读取成本（含 SKILL.md 与两张恒加载卡共 3.4k）：
@@ -78,13 +79,9 @@ python scripts/classify.py <输入> --json         # 结构化输出
 | `parse_schematic_export.py` | BOM 卡片 / CSV / TSV 元件表解析 |
 | `review_export.py` | 导出预检：解析、去重、并发核验、问题筛选 |
 
-四平台命令写法不同，语义一样：
-
-| | DSH / Codex | Claude Code / WorkBuddy |
-|---|---|---|
-| 解释器 | `python` | `"$PY"`（WorkBuddy 用托管 Python 绝对路径） |
-| 脚本位置 | `scripts/xxx.py` | `"$SK/xxx.py"` |
-| 例 | `python scripts/dcdc_calc.py buck --vin-min 9 --vin-max 24 --vout 5 --iout 3 --fsw-khz 500 --ilim 4.5 --l 6.8` | `"$PY" "$SK/dcdc_calc.py" buck --vin-min 9 …` |
+命令写法随环境变，语义不变：Codex / DSH 用 `python scripts/xxx.py`（在技能目录下执行）；
+Claude Code 用 `"$PY" "${CLAUDE_SKILL_DIR}/scripts/xxx.py"`；WorkBuddy 用 `"$PY" "$SK/xxx.py"`。
+完整对照表在 `SKILL.md` §0。
 
 ## 输出格式
 
