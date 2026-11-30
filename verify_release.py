@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """发布前本地校验（与 CI 的检查等价，跑一遍再提交）。
 
-    python verify_release.py
+    python build.py --pack && python verify_release.py
 
 检查项：
-  1. 四平台产物的 frontmatter 合法、description 长度与字符集、SKILL.md ≤500 行、无残留模板标记
-  2. packages/*.zip 与 dist/ 逐文件、逐字节一致
-  3. SHA256SUMS 与 zip 实际哈希一致
+  1. 唯一一份源：frontmatter 合法、description 长度与字符集、SKILL.md ≤500 行、无残留模板标记
+  2. dist/ 与 skills/ 逐文件、逐字节一致（dist 只多一个 BUILD.json）
+  3. packages/schematic-reviewer.zip 与 dist 逐文件一致，SHA256SUMS 与 zip 哈希一致
   4. skills/schematic-reviewer/tests 全部通过
 
 退出码 0 表示可以提交。需要先跑过 `python build.py --pack`。
@@ -16,92 +16,98 @@ from __future__ import annotations
 
 import hashlib
 import os
-import re
 import subprocess
 import sys
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+
+import build  # noqa: E402  （同仓库模块，复用同一套 frontmatter 校验）
+
 problems: list[str] = []
 
 
-def check_frontmatter() -> None:
-    skills = sorted((ROOT / "dist").glob("*/schematic-reviewer/SKILL.md"))
-    if not skills:
+def check_source() -> None:
+    errors = build.validate()
+    problems.extend(errors)
+
+
+def digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def source_digest(path: Path) -> str:
+    """源文件按打包时的口径比：文本先展开占位符，二进制原样。"""
+    if path.suffix.lower() in build.TEXT_EXTS:
+        return hashlib.sha256(build.expand_text(path.read_text(encoding="utf-8")).encode("utf-8")).hexdigest()
+    return digest(path)
+
+
+def check_dist() -> None:
+    if not build.BUILD_ROOT.is_dir():
         problems.append("dist/ 为空，先跑 python build.py --pack")
         return
-    for path in skills:
-        platform = path.parent.parent.name
-        text = path.read_text(encoding="utf-8")
-        match = re.match(r"^---\n(.*?)\n---\n", text, re.S)
-        if not match:
-            problems.append(f"{platform}: SKILL.md 没有 frontmatter")
-            continue
-        body = match.group(1)
-        keys = [line.split(":")[0] for line in body.splitlines() if line and not line.startswith(" ")]
-        desc = re.search(r"^description: (.+)$", body, re.M)
-        value = desc.group(1) if desc else ""
-        lines = len(text.splitlines())
-        print(f"  {platform:10s} keys={keys} description={len(value)}字 SKILL.md={lines}行")
-        if "name" not in keys or "description" not in keys:
-            problems.append(f"{platform}: frontmatter 缺 name 或 description")
-        if not 20 <= len(value) <= 1024:
-            problems.append(f"{platform}: description 长度 {len(value)} 不在 20~1024")
-        if "<" in value or ">" in value:
-            problems.append(f"{platform}: description 含尖括号")
-        if lines > 500:
-            problems.append(f"{platform}: SKILL.md {lines} 行超过 500")
-        if "<!-- @" in text or "{{" in text:
-            problems.append(f"{platform}: 残留模板标记或未定义占位符")
+    source = {
+        path.relative_to(build.SKILL_DIR).as_posix(): source_digest(path)
+        for path in build.SKILL_DIR.rglob("*")
+        if path.is_file() and "__pycache__" not in path.relative_to(build.SKILL_DIR).parts
+        and path.suffix != ".pyc"
+    }
+    built = {
+        path.relative_to(build.BUILD_ROOT).as_posix(): digest(path)
+        for path in build.BUILD_ROOT.rglob("*")
+        if path.is_file() and path.name != "BUILD.json"
+    }
+    missing = sorted(set(source) - set(built))
+    extra = sorted(set(built) - set(source))
+    changed = sorted(name for name in set(source) & set(built) if source[name] != built[name])
+    if missing:
+        problems.append(f"dist 缺少文件 {missing[:4]}")
+    if extra:
+        problems.append(f"dist 多出文件 {extra[:4]}")
+    if changed:
+        problems.append(f"dist 内容不一致 {changed[:4]}")
+    print(f"  dist 与源一致：{len(source)} 个文件" if not (missing or extra or changed) else "  dist 已检查")
 
 
-def check_packages() -> None:
-    zips = sorted((ROOT / "packages").glob("*.zip"))
-    if not zips:
-        problems.append("packages/ 下没有 zip")
+def check_package() -> None:
+    if not build.ZIP_PATH.is_file():
+        problems.append(f"缺少 {build.ZIP_PATH.relative_to(ROOT)}，先跑 python build.py --pack")
         return
-    for archive in zips:
-        platform = archive.stem.rsplit("-", 1)[-1]
-        src = ROOT / "dist" / platform
-        if not src.is_dir():
-            problems.append(f"{archive.name}: 缺少 dist/{platform}")
-            continue
-        with zipfile.ZipFile(archive) as zf:
-            names = set(zf.namelist())
-            expect = {
-                path.relative_to(src).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-                for path in src.rglob("*")
-                if path.is_file() and not (path.parent == src and path.name == "BUILD.json")
-            }
-            diff = names ^ set(expect)
-            if diff:
-                problems.append(f"{archive.name}: 文件清单与 dist 不一致 {sorted(diff)[:4]}")
-            for name, digest in expect.items():
-                if name in names and hashlib.sha256(zf.read(name)).hexdigest() != digest:
-                    problems.append(f"{archive.name}: {name} 内容与 dist 不一致")
-    print(f"  {len(zips)} 个 zip 与 dist 一致" if not problems else f"  {len(zips)} 个 zip 已检查")
+    expected = {
+        f"{build.SKILL_NAME}/{path.relative_to(build.BUILD_ROOT).as_posix()}": digest(path)
+        for path in build.BUILD_ROOT.rglob("*")
+        if path.is_file() and path.name != "BUILD.json"
+    }
+    with zipfile.ZipFile(build.ZIP_PATH) as zf:
+        names = set(zf.namelist())
+        diff = names ^ set(expected)
+        if diff:
+            problems.append(f"zip 文件清单与 dist 不一致 {sorted(diff)[:4]}")
+        for name, value in expected.items():
+            if name in names and hashlib.sha256(zf.read(name)).hexdigest() != value:
+                problems.append(f"zip: {name} 内容与 dist 不一致")
+    print(f"  {build.ZIP_PATH.name} 覆盖 {len(expected)} 个文件")
 
 
 def check_checksums() -> None:
-    sums = ROOT / "packages" / "SHA256SUMS"
-    if not sums.is_file():
+    if not build.SUMS_PATH.is_file():
         problems.append("缺少 packages/SHA256SUMS")
         return
-    count = 0
-    for line in sums.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        digest, _, name = line.partition("  ")
-        target = ROOT / "packages" / name
+    lines = [line.strip() for line in build.SUMS_PATH.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if len(lines) != 1:
+        problems.append(f"SHA256SUMS 应只有一行，实际 {len(lines)} 行")
+    for line in lines:
+        value, _, name = line.partition("  ")
+        target = build.PACKAGES_DIR / name
         if not target.is_file():
             problems.append(f"SHA256SUMS 引用了不存在的 {name}")
             continue
-        if hashlib.sha256(target.read_bytes()).hexdigest() != digest:
+        if digest(target) != value:
             problems.append(f"SHA256SUMS: {name} 哈希不匹配")
-        count += 1
-    print(f"  SHA256SUMS 覆盖 {count} 个文件")
+    print(f"  SHA256SUMS 覆盖 {len(lines)} 个文件")
 
 
 def check_tests() -> None:
@@ -124,11 +130,12 @@ def main() -> int:
         sys.stdout.reconfigure(encoding="utf-8")
     except (AttributeError, ValueError):
         pass
-    print("[1/4] frontmatter 与产物")
-    check_frontmatter()
-    print("[2/4] 安装包与 dist 一致性")
-    check_packages()
-    print("[3/4] 校验和")
+    print("[1/4] 源与 frontmatter")
+    check_source()
+    print("[2/4] dist 与源一致性")
+    check_dist()
+    print("[3/4] 安装包与校验和")
+    check_package()
     check_checksums()
     print("[4/4] 回归测试")
     check_tests()
