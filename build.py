@@ -1,72 +1,71 @@
 #!/usr/bin/env python3
-"""schematic-reviewer 多平台构建器。
+"""schematic-reviewer 构建器：一份源 → 一个可安装包。
 
-把 `skills/` 下的单一源渲染成 WorkBuddy / Codex / Claude Code / DeepSeek Harness
-四套可直接安装的 skill。
+    python build.py                    # 构建到 dist/schematic-reviewer/
+    python build.py --check            # 只校验源，不写 dist/
+    python build.py --pack             # 构建并打 packages/schematic-reviewer.zip + SHA256SUMS
+    python build.py --install claude   # 构建并装到该目标的 skills 目录（也可直接给路径）
+    python build.py --clean            # 删除 dist/
 
-用法：
-    python build.py                     # 构建全部平台到 dist/
-    python build.py --platform claude   # 只构建指定平台
-    python build.py --check             # 只校验（不写 dist/）
-    python build.py --install claude    # 构建并把产物装到该平台的 skills 目录
-    python build.py --pack              # 构建并打成 packages/*.zip + SHA256SUMS
-    python build.py --clean             # 删除 dist/
+平台差异只剩「装在哪」和「脚本怎么写」两件事，两者都写在 `SKILL.md` §0 的平台表里，
+内容只有一份，因此这里不再做模板渲染，只做拷贝、打包与安装。
 
-模板语法（只在 skills/ 下的文本文件里生效）：
+安装目标（`--install` 收别名，也可直接写目录）：
 
-    <!-- @if workbuddy --> ... <!-- @endif -->     仅 workbuddy 保留
-    <!-- @if codex -->    ... <!-- @endif -->     仅 codex 保留
-    <!-- @if claude -->   ... <!-- @endif -->     仅 Claude Code 保留
-    <!-- @if dsh -->      ... <!-- @endif -->     仅 DeepSeek Harness 保留
-    <!-- @if workbuddy,claude --> ... <!-- @endif -->  任一命中即保留
-    <!-- @else -->                                 分支
-    {{PY}}                                         平台变量，取值见 platforms/*.json 的 vars
-    {{script:review_export.py}}                    带参占位符，取值见 patterns
+    agents      ~/.agents/skills       Codex 与 DSH 共用这一份
+    codex       ~/.codex/skills        Codex 旧约定，仍被读取
+    dsh         ~/.dsh/skills
+    claude      ~/.claude/skills
+    workbuddy   ~/.workbuddy/skills
 
-说明：
-  * 标记可以独占一行，也可以嵌在行内；独占一行时该行会被整行删除，不留空行。
-  * `@if` 可以嵌套。
-  * 渲染后若仍残留标记或未定义变量，构建直接失败，避免把半成品装到本机。
+打包条目时间固定为 1980-01-01、顺序固定，源码不变时重复打包产物稳定，避免无意义 diff。
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import re
 import shutil
 import sys
-import tempfile
 import zipfile
 from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-SKILLS_DIR = ROOT / "skills"
-PLATFORMS_DIR = ROOT / "platforms"
+SKILL_NAME = "schematic-reviewer"
+SKILL_DIR = ROOT / "skills" / SKILL_NAME
+SKILL_MD = SKILL_DIR / "SKILL.md"
 DIST_DIR = ROOT / "dist"
+BUILD_ROOT = DIST_DIR / SKILL_NAME
 PACKAGES_DIR = ROOT / "packages"
+ZIP_PATH = PACKAGES_DIR / f"{SKILL_NAME}.zip"
+SUMS_PATH = PACKAGES_DIR / "SHA256SUMS"
 
-# 参与模板渲染的扩展名；其余文件原样拷贝
-TEXT_EXTS = {
-    ".md", ".txt", ".py", ".json", ".yaml", ".yml",
-    ".sh", ".bash", ".cfg", ".ini", ".toml",
+TARGETS = {
+    "agents": "~/.agents/skills",
+    "codex": "~/.codex/skills",
+    "dsh": "~/.dsh/skills",
+    "claude": "~/.claude/skills",
+    "workbuddy": "~/.workbuddy/skills",
 }
 
-TOKEN_RE = re.compile(
-    r"<!--\s*@(?:"
-    r"if\s+(?P<names>[A-Za-z0-9_]+(?:\s*,\s*[A-Za-z0-9_]+)*)"
-    r"|(?P<kind>else|endif)"
-    r")\s*-->"
-)
-VAR_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
-PATTERN_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([^{}]*?)\s*\}\}")
-LEFTOVER_RE = re.compile(r"<!--\s*@(?:if|else|endif)\b")
+# 校验时视为「文本」的扩展名；其余按二进制处理
+TEXT_EXTS = {".md", ".txt", ".py", ".json", ".yaml", ".yml", ".sh", ".cfg", ".ini", ".toml"}
+# 仅剩的两个固定占位符：`{{PY}} {{script:x.py}}` -> `python scripts/x.py`
+PLACEHOLDER_RE = re.compile(r"\{\{PY\}\}\s+\{\{script:([^{}]+)\}\}")
+SCRIPT_RE = re.compile(r"\{\{script:([^{}]+)\}\}")
 
 
 class BuildError(Exception):
     pass
+
+
+def expand_text(text: str) -> str:
+    """展开源文件里的固定占位符（不再有平台分支，只此一种写法）。"""
+    text = PLACEHOLDER_RE.sub(lambda m: f"python scripts/{m.group(1)}", text)
+    text = SCRIPT_RE.sub(lambda m: f"scripts/{m.group(1)}", text)
+    return text.replace("{{PY}}", "python")
 
 
 def purge(path: Path) -> None:
@@ -86,322 +85,168 @@ def purge(path: Path) -> None:
     path.rmdir()
 
 
-def render(text: str, platform: str, cfg: dict, where: str,
-           collapse_blank: bool = False) -> str:
-    """按平台裁剪 @if/@else 块，并替换平台变量。"""
-    out: list[str] = []
-    pos = 0
-    stack: list[list] = []  # 每项是 [是否输出, 条件是否命中]
+def validate() -> list[str]:
+    """校验唯一一份源，返回错误列表（空表示通过）。"""
+    errors: list[str] = []
+    if not SKILL_MD.is_file():
+        return [f"缺少 {SKILL_MD.relative_to(ROOT)}"]
+    text = SKILL_MD.read_text(encoding="utf-8")
+    match = re.match(r"^\ufeff?---\n(.*?)\n---\n", text, re.S)
+    if not match:
+        return ["SKILL.md 没有 frontmatter"]
+    body = match.group(1)
+    keys = [line.split(":")[0].strip() for line in body.splitlines() if line and not line.startswith((" ", "\t"))]
+    desc = re.search(r"^description: (.+)$", body, re.M)
+    value = desc.group(1).strip() if desc else ""
+    lines = len(text.splitlines())
+    print(f"  SKILL.md keys={keys} description={len(value)}字 lines={lines}行")
+    if "name" not in keys or "description" not in keys:
+        errors.append("frontmatter 缺 name 或 description")
+    if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", SKILL_NAME):
+        errors.append(f"目录名 {SKILL_NAME} 不是小写连字符形式")
+    if not 20 <= len(value) <= 1024:
+        errors.append(f"description 长度 {len(value)} 不在 20~1024")
+    if "<" in value or ">" in value:
+        errors.append("description 含尖括号")
+    if lines > 500:
+        errors.append(f"SKILL.md {lines} 行超过 500")
 
-    def active() -> bool:
-        return all(frame[0] for frame in stack)
+    for need in ("scripts", "references/cards", "evals/evals.json"):
+        if not (SKILL_DIR / need).exists():
+            errors.append(f"缺少 {need}")
 
-    for m in TOKEN_RE.finditer(text):
-        start, end = m.span()
-        line_start = text.rfind("\n", 0, start) + 1
-        line_end = text.find("\n", end)
-        whole_line = (
-            text[line_start:start].strip() == ""
-            and (line_end == -1 or text[end:line_end].strip() == "")
-        )
-        if whole_line:
-            seg_end = line_start          # 连同该行的缩进一起丢弃
-            end = len(text) if line_end == -1 else line_end + 1
+    # 残留的模板标记 / 展开后仍存在的占位符：出现即说明改动漏了
+    for path in sorted(SKILL_DIR.rglob("*")):
+        if not path.is_file() or path.suffix.lower() not in TEXT_EXTS:
+            continue
+        rel = path.relative_to(SKILL_DIR).as_posix()
+        content = path.read_text(encoding="utf-8", errors="ignore")
+        if "<!-- @" in content:
+            errors.append(f"{rel}: 残留模板标记 <!-- @")
+            continue
+        if "{{" in expand_text(content):
+            errors.append(f"{rel}: 占位符无法展开")
+    return errors
+
+
+def copy_tree(src: Path, dst: Path) -> int:
+    count = 0
+    for path in sorted(src.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(src)
+        if "__pycache__" in rel.parts or path.suffix == ".pyc":
+            continue
+        target = dst / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if path.suffix.lower() in TEXT_EXTS:
+            target.write_bytes(expand_text(path.read_text(encoding="utf-8")).encode("utf-8"))
         else:
-            seg_end = start
-        if active():
-            out.append(text[pos:seg_end])
-        pos = end
-
-        names, kind = m.group("names"), m.group("kind")
-        if kind == "endif":
-            if not stack:
-                raise BuildError(f"{where}: 多余的 @endif")
-            stack.pop()
-            continue
-        if kind == "else":
-            if not stack:
-                raise BuildError(f"{where}: 没有对应的 @if")
-            frame = stack[-1]
-            frame[0] = not frame[1]
-            continue
-        wanted = [n.strip() for n in names.split(",") if n.strip()]
-        hit = platform in wanted
-        stack.append([hit, hit])
-
-    if stack:
-        raise BuildError(f"{where}: 有 @if 未闭合")
-    if active():
-        out.append(text[pos:])
-
-    body = "".join(out)
-    if collapse_blank:
-        # 只在 Markdown 里把整行标记留下的连续空行压回一个空行。
-        # 不能对 .py 之类源码做这件事——那会平白改动无关代码的空行。
-        body = re.sub(r"\n[ \t]*\n[ \t]*\n+", "\n\n", body)
-
-    variables: dict[str, str] = cfg.get("vars", {})
-    patterns: dict[str, list] = cfg.get("patterns", {})
-    problems: list[str] = []
-
-    def sub_pattern(match: re.Match) -> str:
-        key, arg = match.group(1), match.group(2)
-        spec = patterns.get(key)
-        if not spec or len(spec) != 2:
-            problems.append(f"未定义的占位符 {{{{{key}:...}}}}")
-            return match.group(0)
-        return f"{spec[0]}{arg}{spec[1]}"
-
-    body = PATTERN_RE.sub(sub_pattern, body)
-
-    def sub_var(match: re.Match) -> str:
-        key = match.group(1)
-        if key not in variables:
-            problems.append(f"未定义的变量 {{{{{key}}}}}")
-            return match.group(0)
-        return variables[key]
-
-    body = VAR_RE.sub(sub_var, body)
-    if problems:
-        detail = "；".join(sorted(set(problems)))
-        raise BuildError(
-            f"{where}: {detail}"
-            f"（可用变量：{', '.join(sorted(variables)) or '无'}；"
-            f"可用占位符：{', '.join(sorted(patterns)) or '无'}）"
-        )
-    leftover = LEFTOVER_RE.search(body)
-    if leftover:
-        raise BuildError(f"{where}: 渲染后仍残留模板标记 {leftover.group(0)!r}")
-    return body
+            target.write_bytes(path.read_bytes())
+        count += 1
+    return count
 
 
-def load_platforms(names: list[str] | None) -> list[dict]:
-    if not PLATFORMS_DIR.is_dir():
-        raise BuildError(f"缺少平台目录：{PLATFORMS_DIR}")
-    platforms = []
-    for path in sorted(PLATFORMS_DIR.glob("*.json")):
-        cfg = json.loads(path.read_text(encoding="utf-8"))
-        cfg["_file"] = path
-        cfg.setdefault("vars", {})
-        cfg.setdefault("patterns", {})
-        cfg.setdefault("overlay", "overlay")
-        cfg.setdefault("install_dir", "")
-        if "name" not in cfg:
-            raise BuildError(f"{path}: 缺少 name 字段")
-        for key, spec in cfg["patterns"].items():
-            if not isinstance(spec, list) or len(spec) != 2:
-                raise BuildError(f"{path}: patterns.{key} 必须是 [前缀, 后缀] 二元数组")
-        platforms.append(cfg)
-    if names:
-        wanted = set(names)
-        known = {p["name"] for p in platforms}
-        unknown = wanted - known
-        if unknown:
-            raise BuildError(
-                f"未知平台 {', '.join(sorted(unknown))}（可用：{', '.join(sorted(known))}）"
-            )
-        platforms = [p for p in platforms if p["name"] in wanted]
-    return platforms
-
-
-def skill_dirs() -> list[Path]:
-    if not SKILLS_DIR.is_dir():
-        raise BuildError(f"缺少 skills 目录：{SKILLS_DIR}")
-    dirs = [p for p in sorted(SKILLS_DIR.iterdir()) if p.is_dir()]
-    if not dirs:
-        raise BuildError(f"{SKILLS_DIR} 下没有任何 skill")
-    for d in dirs:
-        if not (d / "SKILL.md").is_file():
-            raise BuildError(f"{d.name}: 缺少 SKILL.md")
-    return dirs
-
-
-def build_platform(platform: dict, target_root: Path) -> list[tuple[str, int]]:
-    """把某平台的全部 skill 渲染到 target_root。返回 (skill 名, 文件数) 列表。"""
-    name = platform["name"]
-    stats: list[tuple[str, int]] = []
-
-    for skill in skill_dirs():
-        out_dir = target_root / skill.name
-        count = 0
-        for src in sorted(skill.rglob("*")):
-            if not src.is_file():
-                continue
-            rel = src.relative_to(skill)
-            if "__pycache__" in rel.parts or src.suffix == ".pyc":
-                continue
-            dst = out_dir / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            where = f"{name}/{skill.name}/{rel.as_posix()}"
-            if src.suffix.lower() in TEXT_EXTS:
-                text = src.read_text(encoding="utf-8")
-                markdown = src.suffix.lower() in {".md", ".txt", ".rst"}
-                # 不用 Path.write_text(newline=...)：该参数 Python 3.10 才有，
-                # 本仓库声明支持 3.8+，这里直接写字节保证换行固定为 LF。
-                dst.write_bytes(
-                    render(text, name, platform, where, collapse_blank=markdown)
-                    .encode("utf-8")
-                )
-            else:
-                shutil.copy2(src, dst)
-            count += 1
-        stats.append((skill.name, count))
-
-    overlay = PLATFORMS_DIR / name / platform["overlay"]
-    if overlay.is_dir():
-        for src in sorted(overlay.rglob("*")):
-            if not src.is_file():
-                continue
-            dst = target_root / src.relative_to(overlay)
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
-    return stats
-
-
-def write_manifest(target_root: Path, platform: dict, stats: list[tuple[str, int]]) -> None:
-    manifest = {
-        "platform": platform["name"],
-        "display_name": platform.get("display_name", platform["name"]),
-        "built_at": datetime.now().isoformat(timespec="seconds"),
-        "source": "skills/",
-        "vars": platform["vars"],
-        "patterns": platform.get("patterns", {}),
-        "skills": [{"name": n, "files": c} for n, c in stats],
-    }
-    (target_root / "BUILD.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+def build() -> int:
+    purge(BUILD_ROOT)
+    BUILD_ROOT.mkdir(parents=True, exist_ok=True)
+    count = copy_tree(SKILL_DIR, BUILD_ROOT)
+    manifest = (
+        "{\n"
+        f'  "skill": "{SKILL_NAME}",\n'
+        f'  "built_at": "{datetime.now().isoformat(timespec="seconds")}",\n'
+        f'  "files": {count}\n'
+        "}\n"
     )
+    (BUILD_ROOT / "BUILD.json").write_text(manifest, encoding="utf-8")
+    print(f"[build] {SKILL_NAME} -> {BUILD_ROOT.relative_to(ROOT)}  共 {count} 个文件")
+    return count
 
 
-def pack(platforms: list[dict]) -> list[Path]:
-    """把 dist/<平台>/<skill>/ 打成 packages/<skill>-<平台>.zip。
-
-    压缩包内顶层目录就是 skill 名，解压后直接得到可安装的 skill 目录。
-    条目时间固定为 1980-01-01、顺序固定，内容不变时产物稳定，避免无意义 diff。
-    """
+def pack() -> Path:
+    if not BUILD_ROOT.is_dir():
+        raise BuildError("缺少 dist 产物，先运行 python build.py")
     PACKAGES_DIR.mkdir(parents=True, exist_ok=True)
-    written: list[Path] = []
-    for platform in platforms:
-        name = platform["name"]
-        src_root = DIST_DIR / name
-        if not src_root.is_dir():
-            raise BuildError(f"{name}: 缺少构建产物，先运行 python build.py --platform {name}")
-        skills = [p for p in sorted(src_root.iterdir()) if p.is_dir()]
-        if not skills:
-            raise BuildError(f"{name}: {src_root} 下没有 skill 目录")
-        skill = skills[0]
-        out = PACKAGES_DIR / f"{skill.name}-{name}.zip"
-        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-            for src in sorted(src_root.rglob("*")):
-                if not src.is_file():
-                    continue
-                if src.parent == src_root and src.name == "BUILD.json":
-                    continue
-                info = zipfile.ZipInfo(src.relative_to(src_root).as_posix(),
-                                       date_time=(1980, 1, 1, 0, 0, 0))
-                info.compress_type = zipfile.ZIP_DEFLATED
-                info.external_attr = 0o644 << 16
-                zf.writestr(info, src.read_bytes())
-        written.append(out)
-    return written
+    with zipfile.ZipFile(ZIP_PATH, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        for path in sorted(BUILD_ROOT.rglob("*")):
+            if not path.is_file():
+                continue
+            if path.parent == BUILD_ROOT and path.name == "BUILD.json":
+                continue
+            info = zipfile.ZipInfo(f"{SKILL_NAME}/{path.relative_to(BUILD_ROOT).as_posix()}",
+                                   date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            zf.writestr(info, path.read_bytes())
+    print(f"[pack] {ZIP_PATH.relative_to(ROOT)}  {ZIP_PATH.stat().st_size} 字节")
+    return ZIP_PATH
 
 
-def write_checksums(paths: list[Path]) -> Path:
-    """生成 packages/SHA256SUMS，便于下载后校验。"""
+def write_checksums() -> Path:
     import hashlib
 
-    lines = []
-    for path in sorted(paths):
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        lines.append(f"{digest}  {path.name}")
-    target = PACKAGES_DIR / "SHA256SUMS"
-    payload = "\n".join(lines) + "\n"
-    target.write_bytes(payload.encode("utf-8"))
-    return target
+    digest = hashlib.sha256(ZIP_PATH.read_bytes()).hexdigest()
+    SUMS_PATH.write_bytes(f"{digest}  {ZIP_PATH.name}\n".encode("utf-8"))
+    print(f"[pack] {SUMS_PATH.relative_to(ROOT)}")
+    return SUMS_PATH
 
 
-def expand(path: str) -> Path:
-    return Path(path.replace("~", str(Path.home()), 1))
+def expand(value: str) -> Path:
+    value = value.strip()
+    if value.startswith("~"):
+        return Path(value.replace("~", str(Path.home()), 1))
+    return Path(value)
 
 
-def install(platform: dict, built_root: Path) -> None:
-    raw = platform.get("install_dir", "")
-    if not raw:
-        raise BuildError(f"平台 {platform['name']} 未配置 install_dir，无法安装")
-    target_root = expand(raw)
-    target_root.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    for skill in sorted(p for p in built_root.iterdir() if p.is_dir()):
-        dst = target_root / skill.name
-        if dst.exists():
-            backup = target_root / f"{skill.name}.backup-{stamp}"
-            dst.rename(backup)
-            print(f"  已备份原目录 -> {backup}")
-        shutil.copytree(skill, dst)
-        print(f"  已安装 {skill.name} -> {dst}")
+def install(target: str) -> None:
+    raw = TARGETS.get(target, target)
+    root = expand(raw)
+    root.mkdir(parents=True, exist_ok=True)
+    dst = root / SKILL_NAME
+    if dst.exists():
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        backup = root / f"{SKILL_NAME}.backup-{stamp}"
+        dst.rename(backup)
+        print(f"  已备份原目录 -> {backup}")
+    shutil.copytree(BUILD_ROOT, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "BUILD.json"))
+    print(f"  已安装 {SKILL_NAME} -> {dst}")
 
 
 def main(argv: list[str] | None = None) -> int:
-    # Windows 控制台默认 GBK，中文日志会变乱码；不支持 reconfigure 的环境忽略即可
     try:
         sys.stdout.reconfigure(encoding="utf-8")
     except (AttributeError, ValueError):
         pass
     parser = argparse.ArgumentParser(
-        description="渲染 schematic-reviewer 的 WorkBuddy / Codex / Claude Code / DeepSeek Harness 四套 skill",
+        description="构建 schematic-reviewer：一份源，打包成一个可安装的 skill",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--platform", action="append", metavar="NAME",
-                        help="只构建指定平台，可重复；默认全部")
-    parser.add_argument("--check", action="store_true",
-                        help="只校验模板能否渲染，不写 dist/")
-    parser.add_argument("--install", metavar="NAME",
-                        help="构建后把产物安装到该平台的 skills 目录")
-    parser.add_argument("--pack", action="store_true",
-                        help="构建后把产物打成 packages/<skill>-<平台>.zip")
+    parser.add_argument("--check", action="store_true", help="只校验源，不写 dist/")
+    parser.add_argument("--pack", action="store_true", help="构建并打成 packages/*.zip + SHA256SUMS")
+    parser.add_argument("--install", metavar="TARGET", help="构建并安装；TARGET 见模块说明，也可直接写目录")
     parser.add_argument("--clean", action="store_true", help="删除 dist/ 后退出")
     args = parser.parse_args(argv)
 
     if args.clean:
-        if DIST_DIR.exists():
-            purge(DIST_DIR)
-            print(f"已删除 {DIST_DIR}")
+        purge(DIST_DIR)
+        print(f"已删除 {DIST_DIR}")
         return 0
-
     try:
-        platforms = load_platforms(args.platform)
         if args.check:
-            with tempfile.TemporaryDirectory() as tmp:
-                for platform in platforms:
-                    stats = build_platform(platform, Path(tmp) / platform["name"])
-                    total = sum(c for _, c in stats)
-                    print(f"[check] {platform['name']}: {total} 个文件渲染通过")
+            errors = validate()
+            if errors:
+                raise BuildError("；".join(errors))
+            print("[check] 校验通过")
             return 0
-
-        DIST_DIR.mkdir(parents=True, exist_ok=True)
-        for platform in platforms:
-            target_root = DIST_DIR / platform["name"]
-            if target_root.exists():
-                purge(target_root)
-            stats = build_platform(platform, target_root)
-            write_manifest(target_root, platform, stats)
-            total = sum(c for _, c in stats)
-            print(f"[build] {platform['name']} ({platform.get('display_name', '')}) "
-                  f"-> {target_root.relative_to(ROOT)}  共 {total} 个文件")
-
+        errors = validate()
+        if errors:
+            raise BuildError("；".join(errors))
+        build()
         if args.pack:
-            zips = pack(platforms)
-            checksums = write_checksums(zips)
-            for path in zips:
-                print(f"[pack] {path.relative_to(ROOT)}  {path.stat().st_size} 字节")
-            print(f"[pack] {checksums.relative_to(ROOT)}")
-
+            pack()
+            write_checksums()
         if args.install:
-            if args.platform and args.install not in args.platform:
-                raise BuildError("--install 的平台不在 --platform 列表里")
-            chosen = [p for p in load_platforms([args.install])][0]
-            print(f"[install] {chosen['name']} -> {chosen['install_dir']}")
-            install(chosen, DIST_DIR / chosen["name"])
+            install(args.install)
         return 0
     except BuildError as exc:
         print(f"构建失败：{exc}", file=sys.stderr)
