@@ -8,7 +8,7 @@ on:
 
 jobs:
   validate:
-    name: 模板校验 / 测试
+    name: 源校验 / 测试
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -29,14 +29,14 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: 四平台模板渲染
+      - name: 源校验
         run: python build.py --check
 
       - name: 回归测试
         run: python -m unittest discover -s skills/schematic-reviewer/tests -v
 
   build:
-    name: 构建四平台产物并校验安装包
+    name: 打包并校验安装包
     runs-on: ubuntu-latest
     needs: validate
     steps:
@@ -46,15 +46,17 @@ jobs:
         with:
           python-version: "3.11"
 
-      # 构建到 dist/，再和仓库里已提交的 packages/*.zip 对比。
-      # 改了 skills/ 却忘了 --pack，这一步会直接失败，避免下载到旧版。
-      - name: 构建
-        run: python build.py
+      # 打包 -> 校验：源、dist、zip、SHA256SUMS、194 项测试。
+      # 改了 skills/ 却忘了重新打包，这一步会直接失败，避免发出去的还是旧版。
+      - name: 打包
+        run: python build.py --pack
 
       - name: 产物与安装包校验
         run: python verify_release.py
 
       - uses: actions/upload-artifact@v4
         with:
-          name: dist
-          path: dist/
+          name: schematic-reviewer
+          path: |
+            packages/schematic-reviewer.zip
+            packages/SHA256SUMS
