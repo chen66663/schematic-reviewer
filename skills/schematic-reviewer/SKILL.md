@@ -1,55 +1,45 @@
 ---
 name: schematic-reviewer
-<!-- @if workbuddy -->
-agent_created: true
-metadata:
-  short-description: 原理图审查与元器件核实（适配 WorkBuddy）
-<!-- @endif -->
 description: 审查原理图与电路设计：自动识别电路类型（DCDC/反激/LDO/MCU/接口/模拟/保护）后只加载对应判据卡，逐条给出「问题→改法→判据→出处→证据等级」，实算开关电源，经立创核实库存。当用户要求检查/审核原理图、核对 BOM 与选型、审查 .tel 网表或嘉立创 EDA 导出、核算 buck/boost/反激/LDO/晶振/I2C 参数、核算载流线宽与降额/ESD/TVS/电源树时使用。不用于 PCB DRC/阻抗/叠层、电路仿真、固件。
+metadata:
+  short-description: 原理图审查与元器件核实
 ---
-
 # 原理图审查
 
 交付物是对话里的问题清单：**哪里错、改成什么、判据、出处、证据多硬**。
 
-<!-- @if workbuddy,claude -->
-## 0. 环境适配（先定这两个变量，再跑脚本）
+## 0. 运行环境（先确认脚本怎么调，再动手）
 
-<!-- @if workbuddy -->
-WorkBuddy（Windows + Git Bash）：执行任何脚本前先跑一次。
+**技能目录** = 含本 `SKILL.md` 的目录，脚本固定在它下面的 `scripts/`。下文命令统一写成
+`python scripts/xxx.py`，下表把你所在的环境换成对应写法。
+
+| 环境 | 脚本命令 | 技能目录来源 |
+|---|---|---|
+| 通用（Codex、DSH 及其他） | `python scripts/xxx.py` | 当前工作目录；先 `cd` 到技能目录（技能工具一般会给出 Base directory） |
+| Claude Code | `"$PY" "${CLAUDE_SKILL_DIR}/scripts/xxx.py"` | `${CLAUDE_SKILL_DIR}` 由平台注入，指向技能目录；`PY="python"` |
+| WorkBuddy（Windows + Git Bash） | `"$PY" "$SK/xxx.py"` | `SK="$HOME/.workbuddy/skills/schematic-reviewer/scripts"`，`PY` 取托管解释器（见下） |
+
+WorkBuddy 的 `PY` 每次会话先跑一次：
 
 ```bash
-SK="$HOME/.workbuddy/skills/schematic-reviewer/scripts"
 PY=$(ls -1 "$HOME"/.workbuddy/binaries/python/versions/*/python.exe 2>/dev/null | sort -V | tail -n1)
 : "${PY:?未找到 WorkBuddy 托管 Python，请把 PY 手动指定为绝对路径}"
 ```
 
-不要用裸 `python`/`py`：PATH 里可能命中别的解释器。
-<!-- @else -->
-Claude Code：执行任何脚本前先定义。
-
-```bash
-SK="${CLAUDE_SKILL_DIR}/scripts"   # Claude Code 注入，指向本 skill 目录
-PY="python"                        # 脚本只用标准库；不要用 py 启动器
-```
-<!-- @endif -->
-
-- 后文命令都写成 `"$PY" "$SK/xxx.py"` 的形式；技能装在别处时把 `SK` 指向实际的 `scripts` 目录。
+- **Windows 上一律先设 `PYTHONUTF8=1`**，否则脚本中文输出在 GBK 控制台会乱码、测试会假失败。
+- 不要假定裸 `python`/`py` 就是对的：PATH 里可能命中别的解释器或 Microsoft Store 的占位程序。
 - 路径一律用正斜杠 `/`；含空格的路径整段加双引号。
-
-<!-- @endif -->
-
-<!-- @if dsh,codex -->
-> 后文命令都写成 `python scripts/xxx.py` 的形式，**在本技能目录下执行**（技能工具会给出 Base directory；
-> 当前工作目录不同时先 `cd` 过去）。Windows 上先设 `PYTHONUTF8=1`。路径一律用正斜杠 `/`。
-<!-- @endif -->
 
 ## 1. 边界
 
 **做**：引脚约束、去耦/上下拉/电平/驱动、时钟复位 BOOT、接口与电平转换、ESD/TVS、LDO 与输入保护、DCDC 与反激实算、降额与载流、选型库存、可测性/可制造性的原理图侧输入。
+
 **不做**：PCB DRC 规则与阻抗、电路仿真、固件（→ `stm32-coding-standard`）、机械件。
+
 **边界共享**：结温只做粗判（`min(0.8·Tj(max), 110°C)` 是否越线），铜箔/环境终裁与寿命交 `thermal-reviewer`。
+
 **只给判据不给结论**：环路相位裕度、开关尖峰、交叉调整率等必须实测的量。
+
 **不落盘**，不写概述与总结。
 
 ## 2. 硬约束（不可谈判；上下文压缩时最先丢，故置前）
@@ -74,9 +64,9 @@ PY="python"                        # 脚本只用标准库；不要用 py 启动
 
 ## 3. 第一步永远是识别类型
 
-```powershell
-{{PY}} {{script:classify.py}} <输入> --cards-only   # 只读它列出的卡，其余一律不读
-{{PY}} {{script:classify.py}} <输入>                # 类型 + 证据 + 卡片 + 候选 + token 估算
+```bash
+python scripts/classify.py <输入> --cards-only   # 只读它列出的卡，其余一律不读
+python scripts/classify.py <输入>                # 类型 + 证据 + 卡片 + 候选 + token 估算
 ```
 
 `candidate_cards` 是证据偏弱、没自动加载的卡：确认那类电路确实存在才追加读——这是省 token 的关键。图片/PDF/口述输入按型号与网络名自判（表在 `00-core` §6），**不要先读卡再判断**。
@@ -97,15 +87,19 @@ PY="python"                        # 脚本只用标准库；不要用 py 启动
 
 | 脚本 | 何时跑 | 命令 |
 |---|---|---|
-| `classify.py` | 第一步，永远 | `{{PY}} {{script:classify.py}} <输入> --cards-only` |
-| `dcdc_calc.py` | buck/boost/反激/LDO/晶振/I2C | `{{PY}} {{script:dcdc_calc.py}} buck --vin-min 9 --vin-max 24 --vout 5 --iout 3 --fsw-khz 500 --ilim 4.5 --l 6.8` |
-| `trace_width.py` | >1A 路径 | `{{PY}} {{script:trace_width.py}} width --current 2 --copper 1 --layer outer --dt 10` |
-| `lcsc_lookup.py` | 要库存/价格 | `{{PY}} {{script:lcsc_lookup.py}} C12345` |
-| `parse_tel_netlist.py` | 输入是 `.tel` | `{{PY}} {{script:parse_tel_netlist.py}} <file.tel>` |
-| `review_export.py` | 输入是 EDA 导出 | `{{PY}} {{script:review_export.py}} <file> --no-network` |
+| `classify.py` | 第一步，永远 | `python scripts/classify.py <输入> --cards-only` |
+| `dcdc_calc.py` | buck/boost/反激/LDO/晶振/I2C | `python scripts/dcdc_calc.py buck --vin-min 9 --vin-max 24 --vout 5 --iout 3 --fsw-khz 500 --ilim 4.5 --l 6.8` |
+| `trace_width.py` | >1A 路径 | `python scripts/trace_width.py width --current 2 --copper 1 --layer outer --dt 10` |
+| `lcsc_lookup.py` | 要库存/价格 | `python scripts/lcsc_lookup.py C12345` |
+| `parse_tel_netlist.py` | 输入是 `.tel` | `python scripts/parse_tel_netlist.py <file.tel>` |
+| `review_export.py` | 输入是 EDA 导出 | `python scripts/review_export.py <file> --no-network` |
+
+命令按 §0 把所在平台的解释器与路径前缀替换掉即可（Claude Code 与 WorkBuddy 用 `"$PY" "$SK/…"`）。
 
 **依赖**：Python 3.9+，脚本只用标准库；读 PDF 需 `pymupdf`；立创查询需联网。
+
 **Windows 上先设 `$env:PYTHONUTF8="1"`**，否则脚本中文输出在 GBK 控制台会乱码、测试会假失败。
+
 **路径一律用 `/`**，Windows 上也不用反斜杠。
 
 ## 5. 流程
@@ -137,33 +131,22 @@ PY="python"                        # 脚本只用标准库；不要用 py 启动
 【职责】只审 <模块/位号>：<必查项>。不要碰 <其它模块>（另有子 agent）。
 【已确认事实】<主 agent 已核实的引脚/网络/参数> —— 不要重复核查，不要重新下载手册
 【必读】references/cards/<本模块卡>.md 与 00-core.md、13-derating.md（只读这三张）
-<!-- @if dsh -->
-【工具】read/grep 读文本、read_image 看图、pwsh+python 跑 scripts；PDF 用 pymupdf 抽文本；
-        联网 web_fetch / research（搜索只返回候选）
-<!-- @else -->
-【工具】读文本用文件读取工具、看图用图片查看能力、shell 跑 scripts；PDF 先抽文字或转图；
+【工具】读文本用文件读取工具、看图用图片查看能力、shell 跑 scripts（路径见 §0）；PDF 先抽文字或转图；
         联网用平台的抓取与检索工具（搜索只返回候选）
-<!-- @endif -->
 【必交付】<D、ΔIL、IL,pk、Isat 判定、Cin、Cout、外围缺项>，每项给数字与判定
 【依据】每条带手册页码或章节；拿不到写"手册未获取，待确认"，禁止凭记忆补参数
 【输出】SR-NN [🔴/🟡/🔵] 位号/引脚 | 问题 → 改法 | 判据 | 出处 | E1-E4
 【禁止】不落盘、不改文件、不写套话、不重复主 agent 已确认事实
 ```
 
-<!-- @if dsh -->
-```text
-# 并发：同一条消息里并列，不要等第一个回来
-subagent({ name: "pwr", description: "审 U3 DCDC", prompt: "<上面模板>" })
-subagent({ name: "mcu", description: "审最小系统",  prompt: "<上面模板>" })
-# 中断续写（不要新起子 agent）：send_message({ agent: "pwr", message: "你刚才中断，从断点继续" })
-```
-<!-- @else -->
-```text
-# 并发：同一条消息里并列发起多个子任务，不要等第一个回来
-# Claude Code 用 Task 工具（subagent_type 用 general-purpose），prompt 照抄上面模板
-# 没有子任务能力的平台：顺序自审，并在结论里注明"未并行"
-```
-<!-- @endif -->
+**并发写法按所在平台取一行**（能并行就必须并行，不要串行）：
+
+| 平台 | 并行子 agent |
+|---|---|
+| DSH | 同一条消息里并列 `subagent({ name: "pwr", description: "审 U3 DCDC", prompt: "<上面模板>" })`；中断续写用 `send_message({ agent: "pwr", message: "你刚才中断，从断点继续" })`，不要新起子 agent |
+| Claude Code | Task 工具（`subagent_type: general-purpose`），prompt 照抄上面模板，同一条消息并列发起 |
+| Codex | 直接要求开并行子 agent（内置 `default`/`worker`/`explorer`，按 skill 指令会主动 spawn）；也可 `codex --yolo exec "<模板>"` 后台并发；上限见 `~/.codex/config.toml` 的 `[agents] max_threads` |
+| 其他 / 确无子 agent 能力 | 顺序自审，并在结论里注明"未并行" |
 
 已实测的误判形态（抽检重点）：把 15A 芯片当 18A、把散热焊盘当电源脚、把已接对的检流脚判成错、只有 BOM 就断言接法、把"待确认"写成"不符合"。
 
